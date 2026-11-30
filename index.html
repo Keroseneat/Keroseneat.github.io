@@ -2797,6 +2797,52 @@
         var fireAcc = 0, sparkAcc = 0, smokeAcc = 0;
         var STONE_OFF = [-0.54, -0.40, -0.26, -0.13, 0, 0.13, 0.26, 0.40, 0.54];
 
+        /* 炎の粒のスプライト：放射グラデーションの柔らかい光の丸を色ごとに
+           用意し、加算合成で重ねて輪郭をぼんやり滲ませる（enso方式） */
+        function makeFlameSprite(r, g, b) {
+          var c = document.createElement("canvas");
+          c.width = 64; c.height = 64;
+          var x = c.getContext("2d");
+          var gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+          gr.addColorStop(0, "rgba(" + r + "," + g + "," + b + ",0.85)");
+          gr.addColorStop(0.42, "rgba(" + r + "," + g + "," + b + ",0.36)");
+          gr.addColorStop(1, "rgba(" + r + "," + g + "," + b + ",0)");
+          x.fillStyle = gr;
+          x.fillRect(0, 0, 64, 64);
+          return c;
+        }
+        var FLAME_SPRITES = [
+          makeFlameSprite(255, 244, 214), /* 芯：白に近い淡黄 */
+          makeFlameSprite(255, 198, 76),  /* 黄 */
+          makeFlameSprite(255, 116, 26),  /* オレンジ */
+          makeFlameSprite(168, 52, 14)    /* 上部：暗い赤褐色 */
+        ];
+        var FLAME_STOPS = [0, 0.30, 0.58, 0.84, 1];
+        /* 粒1個を描く：進行度 p で色が芯→黄→オレンジ→赤褐と移り、
+           隣の色とクロスフェードさせて段差を消す */
+        function drawFlameParticle(x, y, r, p, alpha) {
+          var idx = 0;
+          while (idx < 3 && p >= FLAME_STOPS[idx + 1]) idx++;
+          var t = (p - FLAME_STOPS[idx]) / (FLAME_STOPS[idx + 1] - FLAME_STOPS[idx]);
+          fireCtx.globalAlpha = alpha * (1 - t * 0.55);
+          fireCtx.drawImage(FLAME_SPRITES[idx], x - r, y - r, r * 2, r * 2);
+          if (idx < 3) {
+            fireCtx.globalAlpha = alpha * t * 0.8;
+            fireCtx.drawImage(FLAME_SPRITES[idx + 1], x - r, y - r, r * 2, r * 2);
+          }
+          fireCtx.globalAlpha = 1;
+        }
+        /* 粒の大きさの曲線：途中まで膨らみ、最後は縮む */
+        function flameSizeCurve(p) {
+          return p < 0.42 ? 0.5 + 1.15 * (p / 0.42) : 1.65 - 1.35 * ((p - 0.42) / 0.58);
+        }
+        /* 粒の明るさの曲線：生まれてすぐ立ち上がり、上部で薄れて消える */
+        function flameAlphaCurve(p) {
+          var a = Math.min(1, p / 0.08);
+          if (p > 0.5) { var q = (p - 0.5) / 0.5; a *= 1 - q * q * 0.9; }
+          return a;
+        }
+
         var fireFlick = 0.5; /* 毎フレームの揺らぎ（薪の照り返しにも使う） */
         function fireGeom() {
           return {
@@ -2844,29 +2890,33 @@
           fireLevel += (fireTarget - fireLevel) * 0.028;
           if (Math.abs(fireTarget - fireLevel) < 0.001) fireLevel = fireTarget;
           var g = fireGeom();
-          /* 炎の粒子：舌の形が主役で、粒子は内側の質感付けに控える。
-             旧仕様は大きな円粒子が密に重なって「丸の集まり」に見えたため、
-             発生量・大きさ・不透明度を落とし、細長い小さな欠片だけにする */
-          fireAcc += 0.10 + fireLevel * 0.85;
+          /* 炎の粒（enso方式）：柔らかい光の粒が薪の間から生まれ、
+             左右に揺れながら上る。発生量と上昇速度はゆっくり変調し
+             （surge）、炎全体が細く伸びたり広がったりする「うねり」になる */
+          var surge = 0.78 + 0.30 * Math.sin(fireT * 0.45) + 0.14 * Math.sin(fireT * 1.07 + 1.9);
+          if (surge < 0.3) surge = 0.3;
+          fireAcc += (0.16 + fireLevel * 1.25) * surge;
           while (fireAcc >= 1) {
             fireAcc -= 1;
-            if (flames.length < 110) {
+            if (flames.length < 95) {
               flames.push({
-                x: g.cx + (Math.random() * 2 - 1) * g.logLen * 0.22,
-                y: g.groundY - 6 - Math.random() * 8,
-                vx: (Math.random() * 2 - 1) * 0.22,
-                vy: -(0.9 + Math.random() * 1.15) * (0.55 + fireLevel * 0.75),
-                life: 0, max: 36 + Math.random() * 30,
-                size: (3 + Math.random() * 4.5) * (0.5 + fireLevel * 0.55)
+                x: g.cx + (Math.random() * 2 - 1) * g.logLen * 0.30 * (0.45 + 0.55 * fireLevel),
+                y: g.groundY - 5 - Math.random() * 7,
+                vx: (Math.random() * 2 - 1) * 0.15,
+                vy: -(1.5 + Math.random() * 1.1) * (0.5 + fireLevel * 0.75) * (0.8 + 0.4 * surge),
+                life: 0, max: 52 + Math.random() * 34,
+                size: g.logLen * (0.10 + Math.random() * 0.09) * (0.55 + fireLevel * 0.5),
+                ph: Math.random() * Math.PI * 2
               });
             }
           }
           for (var i = flames.length - 1; i >= 0; i--) {
             var f = flames[i];
             f.life++;
-            f.x += f.vx + Math.sin(fireT * 2.6 + f.life * 0.14) * 0.35;
+            var fp = f.life / f.max;
+            f.x += f.vx + Math.sin(fireT * 2.2 + f.ph + f.life * 0.045) * (0.25 + fp * 0.55);
             f.y += f.vy;
-            f.vy *= 0.995;
+            f.vy = f.vy * 0.998 - 0.008; /* 浮力でわずかに加速しながら上る */
             if (f.life >= f.max) flames.splice(i, 1);
           }
           /* 火の粉：くすぶり時はまばら、燃え上がると増える */
@@ -2894,14 +2944,14 @@
             s.vy *= 0.998;
             if (s.life >= s.max) sparks.splice(si, 1);
           }
-          /* 煙：くすぶっているときほど細く立ちのぼる */
-          smokeAcc += (1 - fireLevel) * 0.05 + 0.008;
+          /* 煙：炎の上から青灰色の塊がふわりと生まれ、広がりながら上る */
+          smokeAcc += 0.016 + fireLevel * 0.022;
           while (smokeAcc >= 1) {
             smokeAcc -= 1;
-            if (smokes.length < 26) {
+            if (smokes.length < 24) {
               smokes.push({
                 x: g.cx + (Math.random() * 2 - 1) * g.logLen * 0.2,
-                y: g.groundY - g.flameH * 0.7,
+                y: g.groundY - g.flameH * (0.9 + Math.random() * 0.25),
                 vx: 0.12 + Math.random() * 0.2,
                 vy: -(0.32 + Math.random() * 0.3),
                 life: 0, max: 260 + Math.random() * 160,
@@ -3012,38 +3062,6 @@
           fireCtx.fillStyle = "#8a5f30";
           fireCtx.beginPath(); fireCtx.arc(ex, ey, er * 0.09, 0, 6.2832); fireCtx.fill();
         }
-        /* 炎の舌：根元は幅広く、先端へ細く絞れて少し反る形。
-           左腹に小さな切れ込みを入れ、単調な涙型にならないようにする */
-        function drawFlameShape(cx, baseY, w, h, wob, colA, colMid, colB) {
-          var grad = fireCtx.createLinearGradient(0, baseY, 0, baseY - h);
-          grad.addColorStop(0, colA);
-          grad.addColorStop(0.55, colMid);
-          grad.addColorStop(1, colB);
-          fireCtx.fillStyle = grad;
-          fireCtx.beginPath();
-          fireCtx.moveTo(cx - w, baseY);
-          /* 左側：根元→ふくらみ→切れ込み→先端へ */
-          fireCtx.bezierCurveTo(cx - w * 0.98, baseY - h * 0.30, cx - w * 0.62, baseY - h * 0.46, cx - w * 0.40, baseY - h * 0.58);
-          fireCtx.bezierCurveTo(cx - w * 0.24, baseY - h * 0.68, cx - w * 0.30 + wob * 0.3, baseY - h * 0.78, cx + wob, baseY - h);
-          /* 右側：先端から根元へ、なだらかに落ちる */
-          fireCtx.bezierCurveTo(cx + w * 0.34 + wob * 0.45, baseY - h * 0.76, cx + w * 0.58, baseY - h * 0.60, cx + w * 0.82, baseY - h * 0.38);
-          fireCtx.bezierCurveTo(cx + w * 0.98, baseY - h * 0.20, cx + w * 0.72, baseY - h * 0.06, cx + w * 0.38, baseY);
-          fireCtx.bezierCurveTo(cx, baseY - h * 0.10, cx - w * 0.38, baseY - h * 0.10, cx - w, baseY);
-          fireCtx.fill();
-        }
-        /* 千切れた先端：本体から離れて一瞬だけ残る小さな舌 */
-        function drawFlameTip(x, y, w, h, alpha) {
-          var grad = fireCtx.createLinearGradient(0, y, 0, y - h);
-          grad.addColorStop(0, "rgba(255,150,50," + alpha + ")");
-          grad.addColorStop(1, "rgba(230,70,10,0)");
-          fireCtx.fillStyle = grad;
-          fireCtx.beginPath();
-          fireCtx.moveTo(x - w, y);
-          fireCtx.bezierCurveTo(x - w * 0.8, y - h * 0.5, x - w * 0.2, y - h * 0.7, x, y - h);
-          fireCtx.bezierCurveTo(x + w * 0.3, y - h * 0.65, x + w * 0.8, y - h * 0.4, x + w, y);
-          fireCtx.bezierCurveTo(x + w * 0.3, y - h * 0.14, x - w * 0.3, y - h * 0.14, x - w, y);
-          fireCtx.fill();
-        }
         function drawFire() {
           if (!fireCtx || !FW) return;
           var g = fireGeom();
@@ -3109,51 +3127,28 @@
           var lt = g.logLen * 0.13;
           drawLog(cx - g.logLen * 0.46, gy - 1, cx + g.logLen * 0.24, gy - g.logLen * 0.30, lt, true);
           drawLog(cx + g.logLen * 0.46, gy - 1, cx - g.logLen * 0.24, gy - g.logLen * 0.30, lt, false);
-          /* 炎：層を持つ舌の集まり＋千切れる先端＋控えめな粒子（加算合成）。
-             外側（濃いオレンジ／赤）→中（明るいオレンジ）→芯（黄白）の
-             3層を、中央の主舌と左右の副舌に分けて描く。各舌は位相の違う
-             揺れで高さと反りが変わり、先端は時々千切れて小さな舌が離れる */
+          /* 炎（enso方式）：柔らかい光の粒の集まりを加算合成で重ね、
+             輪郭はぼんやり滲む。色は根元の白に近い淡黄（芯）から、
+             上へ行くほど黄→オレンジ→暗い赤褐色へ移って消える */
           fireCtx.globalCompositeOperation = "lighter";
-          var wob = REDUCED ? 0 : Math.sin(fireT * 6.7) * g.logLen * 0.045 + Math.sin(fireT * 13.1) * g.logLen * 0.02;
-          var wobL = REDUCED ? 0 : Math.sin(fireT * 8.3 + 1.7) * g.logLen * 0.035;
-          var wobR = REDUCED ? 0 : Math.sin(fireT * 7.4 + 4.1) * g.logLen * 0.035;
-          var fw = g.logLen * 0.34 * (0.55 + 0.5 * fireLevel);
-          var fhMain = g.flameH * (REDUCED ? 1 : 0.94 + 0.07 * Math.sin(fireT * 5.3) + 0.04 * Math.sin(fireT * 11.7));
-          var fhL = g.flameH * 0.62 * (REDUCED ? 1 : 0.9 + 0.12 * Math.sin(fireT * 6.9 + 2.0));
-          var fhR = g.flameH * 0.55 * (REDUCED ? 1 : 0.9 + 0.12 * Math.sin(fireT * 7.8 + 5.2));
-          /* 外層：濃いオレンジ〜赤（副舌→主舌） */
-          drawFlameShape(cx - fw * 0.52, gy - 3, fw * 0.46, fhL, wobL, "rgba(232,84,18,0.42)", "rgba(214,52,10,0.20)", "rgba(190,36,6,0)");
-          drawFlameShape(cx + fw * 0.54, gy - 3, fw * 0.40, fhR, wobR, "rgba(232,84,18,0.38)", "rgba(214,52,10,0.18)", "rgba(190,36,6,0)");
-          drawFlameShape(cx, gy - 4, fw, fhMain, wob, "rgba(255,110,26,0.52)", "rgba(240,72,14,0.28)", "rgba(214,48,8,0)");
-          /* 中層：明るいオレンジ */
-          drawFlameShape(cx - fw * 0.30, gy - 4, fw * 0.30, fhL * 0.72, wobL * 1.2, "rgba(255,164,52,0.50)", "rgba(255,120,28,0.22)", "rgba(255,110,26,0)");
-          drawFlameShape(cx, gy - 4, fw * 0.64, fhMain * 0.74, wob * 1.25, "rgba(255,176,64,0.58)", "rgba(255,128,30,0.30)", "rgba(255,110,26,0)");
-          /* 芯：黄白（根元ほど明るく、細く高く） */
-          drawFlameShape(cx, gy - 4, fw * 0.34, fhMain * 0.50, wob * 1.5, "rgba(255,232,158,0.66)", "rgba(255,204,96,0.34)", "rgba(255,190,80,0)");
-          drawFlameShape(cx + wob * 0.4, gy - 4, fw * 0.15, fhMain * 0.34, wob * 1.7, "rgba(255,250,224,0.75)", "rgba(255,232,158,0.36)", "rgba(255,210,110,0)");
-          /* 千切れる先端：周期的に主舌の先から小さな舌が離れて消える */
-          if (!REDUCED && fireLevel > 0.3) {
-            var tear = (fireT * 0.55) % 1;
-            if (tear < 0.42) {
-              var tearA = Math.sin((tear / 0.42) * Math.PI) * 0.5 * fireLevel;
-              drawFlameTip(cx + wob + tear * g.logLen * 0.06, gy - 4 - fhMain - tear * 26, fw * 0.16 * (1 - tear * 0.8), fhMain * 0.20, tearA);
+          if (REDUCED) {
+            /* 静止画：決まった並びの粒だけで炎の柱を形作る */
+            var rfw = g.logLen * 0.30 * (0.45 + 0.55 * fireLevel);
+            for (var ri2 = 0; ri2 < 30; ri2++) {
+              var rp = (ri2 + 0.5) / 30;
+              var rx = cx + Math.sin(ri2 * 12.9898) * rfw * (0.25 + rp * 0.55);
+              var ry = gy - 6 - rp * g.flameH * 0.92;
+              var rr = g.logLen * 0.15 * flameSizeCurve(rp) * (1 - rp * 0.25);
+              drawFlameParticle(rx, ry, rr, rp, 0.30 * flameAlphaCurve(rp));
             }
-            var tear2 = ((fireT * 0.55) + 0.5) % 1;
-            if (tear2 < 0.36) {
-              var tear2A = Math.sin((tear2 / 0.36) * Math.PI) * 0.38 * fireLevel;
-              drawFlameTip(cx - fw * 0.4 + wobL, gy - 3 - fhL - tear2 * 20, fw * 0.12 * (1 - tear2 * 0.7), fhL * 0.18, tear2A);
+          } else {
+            for (var fi = 0; fi < flames.length; fi++) {
+              var f2 = flames[fi];
+              var fp2 = f2.life / f2.max;
+              var fa = 0.30 * flameAlphaCurve(fp2);
+              if (fa < 0.01) continue;
+              drawFlameParticle(f2.x, f2.y, f2.size * flameSizeCurve(fp2), fp2, fa);
             }
-          }
-          /* 粒子は舌の内側の質感付けのみ：薄く細長く */
-          for (var fi = 0; fi < flames.length; fi++) {
-            var f = flames[fi];
-            var ft = 1 - f.life / f.max;
-            var fcol = ft > 0.72 ? "255,216,130" : ft > 0.5 ? "255,170,64" : ft > 0.3 ? "255,116,32" : "219,64,14";
-            var fr = f.size * (0.35 + 0.65 * ft);
-            fireCtx.fillStyle = "rgba(" + fcol + "," + (0.15 * ft + 0.02) + ")";
-            fireCtx.beginPath();
-            if (fireCtx.ellipse) fireCtx.ellipse(f.x, f.y, fr * 0.55, fr * 1.45, 0, 0, 6.2832); else fireCtx.arc(f.x, f.y, fr, 0, 6.2832);
-            fireCtx.fill();
           }
           /* 火の粉：上に行くほど小さく・薄く、最後は瞬いて星に溶ける */
           for (var si2 = 0; si2 < sparks.length; si2++) {
